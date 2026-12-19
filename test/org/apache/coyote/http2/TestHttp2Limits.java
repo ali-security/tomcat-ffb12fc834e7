@@ -129,7 +129,76 @@ public class TestHttp2Limits extends Http2TestBase {
         // 500ms per frame write delay to give server a chance to process the
         // stream reset and the connection reset before the request is fully
         // sent.
-        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.CONNECTION_RESET);
+        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.STREAM_RESET_THEN_CONNECTION_RESET);
+    }
+
+
+    @Test
+    public void testHeaderLimits40x100in1kChunksWithLimit20ResetBeforeEndOfHeaders()
+            throws Exception {
+        // The header count limit is exceeded in a CONTINUATION frame. The
+        // stream must be reset as soon as the limit is exceeded rather than
+        // once all of the headers (the END_HEADERS flag) have been received.
+        int headerCount = 40;
+        int maxHeaderPayloadSize = 1024;
+
+        // Build the custom headers
+        List<String[]> customHeaders = new ArrayList<>();
+        StringBuilder headerValue = new StringBuilder(100);
+        // Does not need to be secure
+        Random r = new Random();
+        for (int i = 0; i < 100; i++) {
+            // Random lower case characters
+            headerValue.append((char) ('a' + r.nextInt(26)));
+        }
+        String v = headerValue.toString();
+        for (int i = 0; i < headerCount; i++) {
+            customHeaders.add(new String[] {"X-TomcatTest" + i, v});
+        }
+
+        enableHttp2();
+
+        Http2Protocol http2Protocol =
+                (Http2Protocol) getTomcatInstance().getConnector().findUpgradeProtocols()[0];
+        http2Protocol.setMaxHeaderCount(20);
+
+        configureAndStartWebApplication();
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(200 + headerCount * 150);
+        populateHeadersPayload(headersPayload, customHeaders, "/simple");
+
+        // Send everything apart from the final CONTINUATION frame (the one
+        // with the END_HEADERS flag)
+        int written = 0;
+        int left = headersPayload.limit();
+        while (left > maxHeaderPayloadSize) {
+            populateFrameHeader(frameHeader, written, left, maxHeaderPayloadSize, 3);
+            writeFrame(frameHeader, headersPayload, written, maxHeaderPayloadSize);
+            left -= maxHeaderPayloadSize;
+            written += maxHeaderPayloadSize;
+        }
+        // HEADERS frame plus at least one CONTINUATION frame sent
+        Assert.assertTrue(written >= 2 * maxHeaderPayloadSize);
+
+        // The stream must be reset without waiting for the end of the headers
+        parser.readFrame(true);
+        Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+        output.clearTrace();
+
+        // The remainder of the headers is swallowed and the connection remains
+        // usable
+        populateFrameHeader(frameHeader, written, left, left, 3);
+        writeFrame(frameHeader, headersPayload, written, left);
+
+        sendSimpleGetRequest(5);
+        parser.readFrame(true);
+        parser.readFrame(true);
+        Assert.assertEquals(getSimpleResponseTrace(5), output.getTrace());
     }
 
 
@@ -249,6 +318,13 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertNull(e);
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+                // Expect a stream reset
+                parser.readFrame(true);
+                Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+                output.clearTrace();
+            }
+                //$FALL-THROUGH$
         case CONNECTION_RESET: {
             // Connection reset. Connection ID will vary so use a pattern
             // On some platform / Connector combinations (e.g. Windows / APR),
@@ -488,6 +564,10 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertEquals("3-RST-[11]\n", output.getTrace());
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+                Assert.fail("Not used");
+                break;
+            }
         case CONNECTION_RESET: {
             // NIO2 can sometimes send window updates depending timing
             skipWindowSizeFrames();
@@ -505,6 +585,7 @@ public class TestHttp2Limits extends Http2TestBase {
         NONE,
         STREAM_RESET,
         CONNECTION_RESET,
+        STREAM_RESET_THEN_CONNECTION_RESET,
 
     }
 
