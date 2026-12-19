@@ -16,7 +16,7 @@
  */
 package org.apache.tomcat.util.net;
 
-import java.lang.reflect.Field;
+import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -55,9 +55,7 @@ public class TestAprEndpointCloseRace {
         // Marking the wrapper closed makes every populate*() bail at
         // isClosed() and makes close() return at its already-closed check, so
         // JNI is never reached.
-        Field closed = AprEndpoint.AprSocketWrapper.class.getDeclaredField("closed");
-        closed.setAccessible(true);
-        closed.setBoolean(wrapper, true);
+        wrapper.closed.set(true);
         return wrapper;
     }
 
@@ -129,7 +127,11 @@ public class TestAprEndpointCloseRace {
             public void run() {
                 started.countDown();
                 if (op == null) {
-                    wrapper.close();
+                    try {
+                        wrapper.close();
+                    } catch (IOException ioe) {
+                        throw new IllegalStateException(ioe);
+                    }
                 } else {
                     invoke(wrapper, op);
                 }

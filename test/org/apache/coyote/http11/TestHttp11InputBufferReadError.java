@@ -190,13 +190,8 @@ public class TestHttp11InputBufferReadError {
         }
 
         @Override
-        public void close() throws IOException {
+        protected void doClose() {
             // NO-OP
-        }
-
-        @Override
-        public boolean isClosed() {
-            return false;
         }
 
         @Override
@@ -225,7 +220,7 @@ public class TestHttp11InputBufferReadError {
         }
 
         @Override
-        public void doClientAuth(SSLSupport sslSupport) throws IOException {
+        public void doClientAuth(SSLSupport sslSupport) {
             // NO-OP
         }
 
