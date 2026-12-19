@@ -37,6 +37,7 @@ import org.apache.catalina.Context;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.tomcat.util.http.parser.HttpParser;
 
 public class TestChunkedInputFilter extends TomcatBaseTest {
 
@@ -270,6 +271,136 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
             assertTrue(client.isResponse200());
         } else {
             assertTrue(client.isResponse500());
+        }
+    }
+
+
+    /*
+     * CVE-2023-45648. Trailer field names were not validated so any byte other
+     * than the colon was accepted as part of the name. A non-token character
+     * (here a space) in the trailer field name must now be rejected.
+     */
+    @Test
+    public void testTrailerHeaderNameNonToken() throws Exception {
+        // The exploit byte must be one the pre-fix parser accepted (anything
+        // but the colon) and must not be a token character.
+        assertFalse(HttpParser.isToken(' '));
+
+        doTestTrailerHeader("x-trailer1 : Value1" + SimpleHttpClient.CRLF,
+                false, null);
+    }
+
+
+    /*
+     * CVE-2023-45648. Request smuggling: as trailer field names were not
+     * validated, CR and LF were accepted as part of the name. A trailer line
+     * without a colon therefore caused Tomcat to consume the end of the
+     * trailer section and the following (smuggled) request as part of a single
+     * trailer field name. A reverse proxy treats the blank line as the end of
+     * the first request and forwards the second request separately so the two
+     * have a different view of where the requests start and end. The CR in the
+     * trailer field name must now be rejected.
+     */
+    @Test
+    public void testTrailerHeaderNameNoColonSmuggledRequest() throws Exception {
+        assertFalse(HttpParser.isToken('\r'));
+        assertFalse(HttpParser.isToken('\n'));
+
+        doTestTrailerHeader("x-trailer1" + SimpleHttpClient.CRLF +
+                SimpleHttpClient.CRLF +
+                "GET /smuggled HTTP/1.1" + SimpleHttpClient.CRLF +
+                "Host: any" + SimpleHttpClient.CRLF, false, null);
+    }
+
+
+    /*
+     * CVE-2023-45648. Trailer field values were not validated so control
+     * characters were accepted as part of the value whereas they are rejected
+     * for standard header values. A control character (other than HT) in a
+     * trailer field value must now be rejected.
+     */
+    @Test
+    public void testTrailerHeaderValueControlChar() throws Exception {
+        // Vertical tab - a control character other than CR, LF and HT
+        char vt = (char) 0x0B;
+        assertTrue(HttpParser.isControl(vt));
+
+        doTestTrailerHeader("x-trailer1: Value1" + vt + SimpleHttpClient.CRLF,
+                false, null);
+    }
+
+
+    /*
+     * CVE-2023-45648. Trailer field values were not validated so control
+     * characters were accepted as part of the value. NUL must now be rejected.
+     */
+    @Test
+    public void testTrailerHeaderValueNul() throws Exception {
+        assertTrue(HttpParser.isControl(0));
+
+        doTestTrailerHeader("x-trailer1: Test" + (char) 0 + "Value1" +
+                SimpleHttpClient.CRLF, false, null);
+    }
+
+
+    /*
+     * HT is the one control character that remains valid in a trailer field
+     * value.
+     */
+    @Test
+    public void testTrailerHeaderValueHT() throws Exception {
+        doTestTrailerHeader("x-trailer1: Test\tValue1" + SimpleHttpClient.CRLF,
+                true, "nullnull7Test\tValue1null");
+    }
+
+
+    private void doTestTrailerHeader(String trailer, boolean expectPass,
+            String expectedBody) throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        // Configure allowed trailer headers
+        tomcat.getConnector().setProperty("allowedTrailerHeaders", "X-Trailer1,X-Trailer2");
+
+        EchoHeaderServlet servlet = new EchoHeaderServlet(expectPass);
+        Tomcat.addServlet(ctx, "servlet", servlet);
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[] {
+            "POST /echo-params.jsp HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" +
+                    SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            trailer +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client =
+                new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+
+        if (expectPass) {
+            assertTrue(client.getResponseLine(), client.isResponse200());
+            assertEquals(expectedBody, client.getResponseBody());
+            assertFalse(servlet.getExceptionDuringRead());
+        } else {
+            assertTrue(client.getResponseLine(), client.isResponse500());
+            assertTrue(servlet.getExceptionDuringRead());
         }
     }
 
