@@ -157,6 +157,41 @@ public class TestRequestUtil {
         doTestNormalize("/a/b/./", "/a/b/");
     }
 
+    @Test
+    public void testNormalize28() {
+        doTestNormalize("/a/./b/../../c/./", "/c/");
+    }
+
+    @Test
+    public void testNormalize29() {
+        doTestNormalize("/a/b/../../../c", null);
+    }
+
+    @Test
+    public void testNormalize30() {
+        doTestNormalize("//a///b//./..//c", "/a/c");
+    }
+
+    @Test
+    public void testNormalizeLongSlashRun() {
+        StringBuilder sb = new StringBuilder("/a");
+        for (int i = 0; i < 200000; i++) {
+            sb.append('/');
+        }
+        sb.append('b');
+        doTestNormalize(sb.toString(), "/a/b");
+    }
+
+    @Test
+    public void testNormalizeManyDotSegments() {
+        StringBuilder sb = new StringBuilder("/a");
+        for (int i = 0; i < 100000; i++) {
+            sb.append("/./b/..");
+        }
+        sb.append("/c");
+        doTestNormalize(sb.toString(), "/a/c");
+    }
+
     private void doTestNormalize(String input, String expected) {
         assertEquals(expected,RequestUtil.normalize(input));
     }
