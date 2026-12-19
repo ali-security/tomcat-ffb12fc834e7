@@ -27,6 +27,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import org.junit.Test;
 
@@ -177,6 +178,32 @@ public class TestParameters {
         assertEquals("value2", values[1]);
         assertEquals("value3", values[2]);
         assertEquals("value4", values[3]);
+    }
+
+    @Test
+    public void testSize() {
+        Parameters p = new Parameters();
+        assertEquals(0, p.size());
+        p.addParameter("foo1", "value1");
+        assertEquals(1, p.size());
+        p.addParameter("foo2", "value2");
+        assertEquals(2, p.size());
+    }
+
+    @Test
+    public void testSizeLimitExceeded() {
+        Parameters p = new Parameters();
+        p.setLimit(2);
+        p.addParameter("foo1", "value1");
+        p.addParameter("foo2", "value2");
+        try {
+            p.addParameter("foo3", "value3");
+            fail("Expected IllegalStateException");
+        } catch (IllegalStateException expected) {
+            // Expected
+        }
+        // A rejected parameter must not be counted
+        assertEquals(2, p.size());
     }
 
     @Test
