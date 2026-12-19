@@ -21,6 +21,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
@@ -591,6 +592,53 @@ public class TestDefaultServlet extends TomcatBaseTest {
         Assert.assertEquals(length, resHeaders.get("Content-Length").get(0));
 
         tomcat.stop();
+    }
+
+    /*
+     * The global XSLT file must be located under the provided conf directory.
+     * A sibling directory whose name starts with the name of the conf
+     * directory (e.g. conf-evil) must not pass the sub-directory check.
+     */
+    @Test
+    public void testGlobalXsltFileSiblingDirectory() throws Exception {
+        File base = new File(getTemporaryDirectory(), "globalXslt");
+        addDeleteOnTearDown(base);
+        File conf = new File(base, "conf");
+        File sibling = new File(base, "conf-evil");
+        Assert.assertTrue(conf.mkdirs());
+        Assert.assertTrue(sibling.mkdirs());
+
+        File inside = new File(conf, "listing.xsl");
+        File outside = new File(sibling, "listing.xsl");
+        for (File f : new File[] { inside, outside }) {
+            try (Writer w = new OutputStreamWriter(
+                    new FileOutputStream(f), "UTF-8")) {
+                w.write("<?xml version=\"1.0\"?>");
+            }
+        }
+
+        // Sanity check: a String based prefix comparison of the canonical
+        // paths is fooled by the sibling directory
+        Assert.assertTrue(outside.getCanonicalPath().startsWith(
+                conf.getCanonicalPath()));
+
+        Method validate = DefaultServlet.class.getDeclaredMethod(
+                "validateGlobalXsltFile", File.class);
+        validate.setAccessible(true);
+        DefaultServlet servlet = new DefaultServlet();
+
+        // File within the conf directory is accepted
+        servlet.globalXsltFile = "listing.xsl";
+        Assert.assertNotNull(validate.invoke(servlet, conf));
+
+        // Relative path traversing into the sibling directory is rejected
+        servlet.globalXsltFile = ".." + File.separator + "conf-evil" +
+                File.separator + "listing.xsl";
+        Assert.assertNull(validate.invoke(servlet, conf));
+
+        // Absolute path into the sibling directory is rejected
+        servlet.globalXsltFile = outside.getAbsolutePath();
+        Assert.assertNull(validate.invoke(servlet, conf));
     }
 
     public static int getUrl(String path, ByteChunk out,
