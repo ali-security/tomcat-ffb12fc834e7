@@ -27,6 +27,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -294,6 +295,92 @@ public class TestFormAuthenticator extends TomcatBaseTest {
 
         assertTrue(!originalSessionId.equals(newSessionId));
         client.reset();
+    }
+
+
+    @Test
+    public void testSessionIdChangedOnLoginSubmitWithCache() throws Exception {
+        doTestSessionIdChangedOnLoginSubmit(true);
+    }
+
+
+    @Test
+    public void testSessionIdChangedOnLoginSubmitNoCache() throws Exception {
+        doTestSessionIdChangedOnLoginSubmit(false);
+    }
+
+
+    /*
+     * Session fixation (CVE-2019-17563): the session ID must change when the
+     * credentials are submitted to j_security_check, not when the client
+     * follows the redirect back to the original resource. Otherwise an
+     * attacker that knows (fixed) the pre-authentication session ID can use it
+     * to access the saved request in the window between the login submit and
+     * the redirect.
+     */
+    private void doTestSessionIdChangedOnLoginSubmit(boolean serverWillCache)
+            throws Exception {
+
+        client = new FormAuthClient(CLIENT_USE_COOKIES, CLIENT_USE_HTTP_11,
+                SERVER_USE_COOKIES, SERVER_CHANGE_SESSID);
+
+        Context context = (Context) getTomcatInstance().getHost().findChildren()[0];
+        Valve[] valves = context.getPipeline().getValves();
+        for (Valve valve : valves) {
+            if (valve instanceof AuthenticatorBase) {
+                ((AuthenticatorBase) valve).setCache(serverWillCache);
+                break;
+            }
+        }
+
+        // First request for protected resource gets the login page
+        client.doResourceRequest("GET", false, null, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK());
+        String loginUri = client.extractBodyUri(
+                FormAuthClient.LOGIN_PARAM_TAG,
+                FormAuthClient.LOGIN_RESOURCE);
+        String fixedSessionId = client.getSessionId();
+        assertNotNull(fixedSessionId);
+        client.reset();
+
+        // Second request replies to the login challenge
+        client.doLoginRequest(loginUri);
+        assertTrue("login failed " + client.getResponseLine(),
+                client.isResponse303());
+        assertTrue(client.isResponseBodyOK());
+        String redirectUri = client.getRedirectUri();
+        String authenticatedSessionId = client.getSessionId();
+        client.reset();
+
+        // Attacker replays the redirect using the fixed, pre-authentication
+        // session ID before the victim follows it. This must not grant access
+        // to the protected resource.
+        client.setSessionId(fixedSessionId);
+        client.doResourceRequest("GET", true, redirectUri, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK(FormAuthClient.LOGIN_REQUIRED));
+        assertFalse(client.getResponseBody().contains(
+                "<title>Protected Page for Examples</title>"));
+        client.reset();
+
+        // The session ID must have been changed by the login submit
+        assertNotNull(authenticatedSessionId);
+        assertFalse(fixedSessionId.equals(authenticatedSessionId));
+
+        // The legitimate user follows the redirect with the new session ID
+        client.setSessionId(authenticatedSessionId);
+        client.doResourceRequest("GET", true, redirectUri, null);
+        assertTrue(client.isResponse200());
+        assertTrue(client.isResponseBodyOK(FormAuthClient.LOGIN_SUCCESSFUL));
+        String protectedUri = client.extractBodyUri(
+                FormAuthClient.RESOURCE_PARAM_TAG,
+                FormAuthClient.PROTECTED_RESOURCE);
+        client.reset();
+
+        // Subsequent requests - keep accessing the protected resource
+        doTestProtected("GET", protectedUri, NO_100_CONTINUE,
+                FormAuthClient.LOGIN_SUCCESSFUL, 5);
     }
 
 
