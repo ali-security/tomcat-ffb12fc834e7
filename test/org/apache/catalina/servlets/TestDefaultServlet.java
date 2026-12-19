@@ -641,6 +641,34 @@ public class TestDefaultServlet extends TomcatBaseTest {
         Assert.assertNull(validate.invoke(servlet, conf));
     }
 
+    /*
+     * A directory redirect must not be a protocol relative redirect to a
+     * different host.
+     */
+    @Test
+    public void testDirectoryRedirectNotProtocolRelative() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        File appDir = new File("test/webapp");
+        Context ctx = tomcat.addContext("", appDir.getAbsolutePath());
+        Tomcat.addServlet(ctx, "default", new DefaultServlet());
+        ctx.addServletMappingDecoded("/", "default");
+
+        tomcat.start();
+
+        // Raw request as the URL class would normalize the leading slashes
+        RedirectClient client = new RedirectClient(getPort());
+        String request = "GET //jsp HTTP/1.1" + CRLF +
+                "Host: localhost:" + getPort() + CRLF +
+                "Connection: close" + CRLF + CRLF;
+        client.setRequest(new String[] { request });
+        client.connect();
+        client.processRequest(false);
+
+        Assert.assertTrue(client.getResponseLine(), client.isResponse302());
+        Assert.assertEquals("/jsp/", client.getRedirectUri());
+    }
+
     public static int getUrl(String path, ByteChunk out,
             Map<String, List<String>> resHead) throws IOException {
         out.recycle();
@@ -662,6 +690,18 @@ public class TestDefaultServlet extends TomcatBaseTest {
     private static class TestCompressedClient extends SimpleHttpClient {
 
         public TestCompressedClient(int port) {
+            setPort(port);
+        }
+
+        @Override
+        public boolean isResponseBodyOK() {
+            return true;
+        }
+    }
+
+    private static class RedirectClient extends SimpleHttpClient {
+
+        RedirectClient(int port) {
             setPort(port);
         }
 

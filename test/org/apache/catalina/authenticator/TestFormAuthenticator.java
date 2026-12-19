@@ -26,6 +26,7 @@ import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -34,7 +35,9 @@ import static org.junit.Assert.fail;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -295,6 +298,71 @@ public class TestFormAuthenticator extends TomcatBaseTest {
 
         assertTrue(!originalSessionId.equals(newSessionId));
         client.reset();
+    }
+
+
+    /*
+     * The redirect to the saved request issued after a successful login must
+     * not be a protocol relative redirect to a different host.
+     */
+    @Test
+    public void testNoProtocolRelativeRedirect() throws Exception {
+
+        FormAuthClientSelectedMethods client =
+                new FormAuthClientSelectedMethods(true, true, true, true);
+
+        // First request for protected resource gets the login page. The
+        // leading "//" is collapsed in the normalized URI used for mapping and
+        // for the security constraints but it is retained in the original
+        // request URI that is saved for the redirect after login.
+        client.doResourceRequest("PUT", true, "//test?" +
+                SelectedMethodsServlet.PARAM + "=" +
+                SelectedMethodsServlet.VALUE, null);
+        assertTrue(client.getResponseLine(), client.isResponse200());
+        assertTrue(client.isResponseBodyOK());
+        client.reset();
+
+        // Second request replies to the login challenge
+        client.doResourceRequest("POST", true, "/test/j_security_check",
+                FormAuthClientBase.LOGIN_REPLY);
+        assertTrue("login failed " + client.getResponseLine(),
+                client.isResponse303());
+        assertTrue(client.isResponseBodyOK());
+        String redirectUri = client.getRedirectUri();
+        client.reset();
+
+        // The redirect must stay on this host
+        assertNotNull(redirectUri);
+        assertFalse(redirectUri, redirectUri.startsWith("//"));
+        assertEquals("/test?" + SelectedMethodsServlet.PARAM + "=" +
+                SelectedMethodsServlet.VALUE, redirectUri);
+    }
+
+
+    @Test
+    public void testSavedRequestURLLeadingSlashes() {
+        doTestSavedRequestURL("/foo", null, "/foo");
+        doTestSavedRequestURL("/foo", "a=b", "/foo?a=b");
+        doTestSavedRequestURL("//evil.example/foo", null, "/evil.example/foo");
+        doTestSavedRequestURL("///evil.example/foo", "a=b",
+                "/evil.example/foo?a=b");
+        doTestSavedRequestURL("/\\evil.example/foo", null, "/evil.example/foo");
+        doTestSavedRequestURL("\\/evil.example/foo", null, "/evil.example/foo");
+        doTestSavedRequestURL("\\\\evil.example/foo", "a=b",
+                "/evil.example/foo?a=b");
+    }
+
+
+    private void doTestSavedRequestURL(String requestURI, String queryString,
+            String expected) {
+        Session session = new StandardSession(null);
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+
+        assertEquals(expected,
+                new FormAuthenticator().savedRequestURL(session));
     }
 
 
